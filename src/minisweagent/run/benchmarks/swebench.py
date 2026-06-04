@@ -136,19 +136,30 @@ def remove_from_preds_file(output_path: Path, instance_id: str):
 
 def run_agent_until_environment_stops(agent: ProgressTrackingAgent, env: Environment, task: str) -> dict:
     result_queue: queue.Queue[tuple[str, dict | Exception]] = queue.Queue()
+    agent_done = threading.Event()
 
     def run_agent() -> None:
         try:
-            result_queue.put(("result", agent.run(task)))
+            result = agent.run(task)
         except Exception as e:
+            agent_done.set()
             result_queue.put(("exception", e))
+        else:
+            agent_done.set()
+            result_queue.put(("result", result))
 
     def wait_until_stopped() -> None:
         wait = getattr(env, "wait_until_stopped", None)
         if wait is None:
             return
-        wait()
-        result_queue.put(("environment_stopped", RuntimeError("Environment stopped before agent finished")))
+        try:
+            wait()
+        except Exception as e:
+            if not agent_done.is_set():
+                result_queue.put(("exception", e))
+            return
+        if not agent_done.is_set():
+            result_queue.put(("environment_stopped", RuntimeError("Environment stopped before agent finished")))
 
     threading.Thread(target=run_agent, daemon=True).start()
     threading.Thread(target=wait_until_stopped, daemon=True).start()

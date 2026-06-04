@@ -56,6 +56,47 @@ def test_run_agent_until_environment_stops_before_agent_returns():
         run_agent_until_environment_stops(agent, StoppingEnvironment(agent), "task")
 
 
+def test_run_agent_until_environment_stops_ignores_stop_after_agent_returns():
+    """Test that normal agent completion wins if the environment waiter returns afterward."""
+
+    class FinishingAgent:
+        def __init__(self):
+            self.finished = threading.Event()
+
+        def run(self, task: str) -> dict:
+            self.finished.set()
+            return {"exit_status": "done", "submission": task}
+
+    class StoppingEnvironment:
+        def __init__(self, agent: FinishingAgent):
+            self.agent = agent
+
+        def wait_until_stopped(self) -> None:
+            assert self.agent.finished.wait(1)
+
+    agent = FinishingAgent()
+    assert run_agent_until_environment_stops(agent, StoppingEnvironment(agent), "task") == {
+        "exit_status": "done",
+        "submission": "task",
+    }
+
+
+def test_run_agent_until_environment_stops_propagates_waiter_errors_before_agent_returns():
+    """Watcher failures should surface their actual error while the agent is still running."""
+
+    class WaitingAgent:
+        def run(self, task: str) -> dict:
+            threading.Event().wait()
+            return {"exit_status": "done", "submission": task}
+
+    class BrokenWaitingEnvironment:
+        def wait_until_stopped(self) -> None:
+            raise RuntimeError("docker wait failed")
+
+    with pytest.raises(RuntimeError, match="docker wait failed"):
+        run_agent_until_environment_stops(WaitingAgent(), BrokenWaitingEnvironment(), "task")
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("workers", [1, 2])
 def test_swebench_end_to_end(github_test_data, tmp_path, workers, container_executable):
